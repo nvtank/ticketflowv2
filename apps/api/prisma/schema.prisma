@@ -22,6 +22,18 @@ enum OrganizationStatus {
   REJECTED
 }
 
+enum ContactTopic {
+  GENERAL
+  ORGANIZER
+  TICKET
+  BUG
+}
+
+enum ContactMessageStatus {
+  NEW
+  HANDLED
+}
+
 model User {
   id               String                 @id @default(uuid()) @db.Uuid
   email            String                 @unique @db.VarChar(254)
@@ -43,6 +55,8 @@ model User {
   waitingSessions  WaitingRoomSession[]
   notifications    Notification[]
   reviews          EventReview[]
+  favoriteEvents   FavoriteEvent[]
+  handledMessages  ContactMessage[]
 
   @@index([role, createdAt])
 }
@@ -109,6 +123,21 @@ model AuditLog {
 
   @@index([entityType, entityId, createdAt])
   @@index([actorId, createdAt])
+}
+
+model ContactMessage {
+  id          String               @id @default(uuid()) @db.Uuid
+  name        String               @db.VarChar(100)
+  email       String               @db.VarChar(254)
+  topic       ContactTopic
+  message     String               @db.VarChar(5000)
+  status      ContactMessageStatus @default(NEW)
+  createdAt   DateTime             @default(now()) @db.Timestamptz(3)
+  handledAt   DateTime?            @db.Timestamptz(3)
+  handledById String?              @db.Uuid
+  handledBy   User?                @relation(fields: [handledById], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt, id])
 }
 
 enum EventStatus {
@@ -196,10 +225,23 @@ model Event {
   waitingSessions    WaitingRoomSession[]
   artists            EventArtist[]
   reviews            EventReview[]
+  favorites          FavoriteEvent[]
 
   @@index([status, startsAt])
   @@index([organizationId, status])
   @@index([category, startsAt])
+}
+
+model FavoriteEvent {
+  userId    String   @db.Uuid
+  eventId   String   @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event     Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@id([userId, eventId])
+  @@index([userId, createdAt, eventId])
+  @@index([eventId])
 }
 
 model TicketType {
