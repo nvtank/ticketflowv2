@@ -49,6 +49,11 @@ async function checkout(page: Page, count = 2) {
   const orderId = page.url().split('/').pop()!;
   await page.getByRole('button', { name: 'Thanh toán mô phỏng (local)', exact: true }).click();
   await expect(page).toHaveURL(/\/dev-payments\/[a-f0-9-]+$/);
+  // The checkout URL changes before the new document restores its session.
+  // Wait for authenticated content so the next navigation cannot abort refresh-token rotation.
+  await expect(
+    page.getByRole('heading', { name: 'Mô phỏng thanh toán', exact: true }),
+  ).toBeVisible();
   return { orderId, paymentId: page.url().split('/').pop()! };
 }
 test('verified duplicate payment issues owned QR tickets; return URL alone never marks paid', async ({
