@@ -24,6 +24,10 @@ The imported database schema/migrations replace the earlier V2 prototype. Use th
 
 Real PostgreSQL/Redis integration: `pnpm test:infra:up`, `pnpm test:db:prepare`, `pnpm test:integration`. Test services use the distinct Compose project `ticketflowv2-import-test`, loopback ports 55443/56393 and ephemeral PostgreSQL storage. Browser suites: `pnpm test:e2e` and `pnpm test:e2e:integration`; each suite/viewport starts a fresh API process.
 
+CI runs once per PR update and on pushes to `main`/`develop`, cancelling superseded runs. Application changes build once for three browser shards (`node scripts/run-browser-regression.mjs --shard=1/3`, `2/3`, `3/3`), each with its own runner, test database and Redis. Foundation and 320px responsive coverage run on shard 3. Production Docker/TLS smoke checks run in parallel with persistent layer caches; browser binaries and Next.js compilation caches are reused too. Reports from the same run are combined before generating sprint evidence.
+
+Changes limited to root Markdown files or Markdown/images under `docs/` run formatting and tooling tests without application, browser or Docker checks. JSON, executable files, workflows and unknown changes require the full pipeline. The required `quality` check always validates dependency results; only explicitly classified documentation changes may skip the application jobs. Run `python3 scripts/test_ci_policy.py` and `node --test scripts/test-browser-regression.mjs` to validate the selection and shard rules.
+
 NixOS needs a compatible Prisma schema engine and browser/runtime libraries. See actual import test results under `docs/reference/import-validation/` once recorded. Source file hashes and port adaptations are in [SOURCE_IMPORT_MANIFEST.json](docs/reference/SOURCE_IMPORT_MANIFEST.json).
 
 The [imported README](docs/reference/IMPORTED_SOURCE_README.md) and source `docs/` contain historical reference material. Earlier `docs/qlda` artifacts remain preserved from the original request; they do not imply stakeholder acceptance or historical execution for this personal import. Existing source reports are not new test results.
