@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+﻿import { execFileSync } from 'node:child_process';
 import { expect, test, type Page } from '@playwright/test';
 const password = 'TixFlowDemo!2026';
 test.beforeAll(() => {
@@ -49,6 +49,11 @@ async function checkout(page: Page, count = 2) {
   const orderId = page.url().split('/').pop()!;
   await page.getByRole('button', { name: 'Thanh toán mô phỏng (local)', exact: true }).click();
   await expect(page).toHaveURL(/\/dev-payments\/[a-f0-9-]+$/);
+  // The checkout URL changes before the new document restores its session.
+  // Wait for authenticated content so the next navigation cannot abort refresh-token rotation.
+  await expect(
+    page.getByRole('heading', { name: 'Mô phỏng thanh toán', exact: true }),
+  ).toBeVisible();
   return { orderId, paymentId: page.url().split('/').pop()! };
 }
 test('verified duplicate payment issues owned QR tickets; return URL alone never marks paid', async ({
@@ -56,6 +61,10 @@ test('verified duplicate payment issues owned QR tickets; return URL alone never
 }, info) => {
   await login(page);
   const { orderId, paymentId } = await checkout(page);
+  // Wait for the authenticated simulator before leaving it for the return URL.
+  await expect(
+    page.getByRole('heading', { name: 'Mô phỏng thanh toán', exact: true }),
+  ).toBeVisible();
   await page.goto(`/payment/success?paymentId=${paymentId}&code=00&status=PAID`);
   await expect(
     page.getByRole('heading', { name: 'Đang chờ xác nhận thanh toán', exact: true }),

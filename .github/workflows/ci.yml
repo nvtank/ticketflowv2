@@ -1,23 +1,45 @@
 name: CI
 
 on:
+  # Open PRs are validated by pull_request, not a duplicate branch push run.
   push:
-    branches: [main, develop, 'feature/**', 'fix/**', 'chore/**']
+    branches: [main, develop]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+  API_INTERNAL_URL: http://127.0.0.1:4100
+
 jobs:
-  quality:
+  changes:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
-    env:
-      NEXT_TELEMETRY_DISABLED: '1'
-      API_INTERNAL_URL: http://127.0.0.1:4100
-      PLAYWRIGHT_HTML_OUTPUT_DIR: .local/browser-reports
-      PLAYWRIGHT_RESULTS_ROOT: .local/browser-results
-      PLAYWRIGHT_JSON_OUTPUT_DIR: .local/browser-json
+    timeout-minutes: 5
+    outputs:
+      application: ${{ steps.scope.outputs.application }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Select checks from the complete change set
+        id: scope
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 scripts/ci_policy.py changes
+
+  checks:
+    needs: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -28,42 +50,203 @@ jobs:
           node-version: '24'
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm env:setup
+      - run: python3 scripts/test_ci_policy.py
+      - run: node --test scripts/test-browser-regression.mjs
       - run: python3 scripts/github/test_project_data.py
       - run: python3 scripts/test_sprint_evidence.py
       - run: python3 scripts/test_quick_tunnel.py
       - run: python3 -m py_compile scripts/github/*.py
-      - run: docker compose --env-file .env.example -f infrastructure/docker-compose.yml config --quiet
-      - run: pnpm --filter @tixflow/shared build
-      - run: pnpm lint
-      - run: pnpm typecheck
       - run: pnpm format:check
-      - run: pnpm build
-      - run: pnpm exec vitest run --reporter=default --reporter=json --outputFile=.local/test-reports/unit.json
+      - if: needs.changes.outputs.application == 'true'
+        run: pnpm env:setup
+      - if: needs.changes.outputs.application == 'true'
+        run: docker compose --env-file .env.example -f infrastructure/docker-compose.yml config --quiet
+      - if: needs.changes.outputs.application == 'true'
+        run: pnpm --filter @tixflow/shared build
+      - if: needs.changes.outputs.application == 'true'
+        run: pnpm lint
+      - if: needs.changes.outputs.application == 'true'
+        run: pnpm typecheck
+      - uses: actions/cache@v4
+        if: needs.changes.outputs.application == 'true'
+        with:
+          path: apps/web/.next/cache
+          key: next-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: next-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
+      - if: needs.changes.outputs.application == 'true'
+        run: pnpm build
+      - if: needs.changes.outputs.application == 'true'
+        run: pnpm exec vitest run --reporter=default --reporter=json --outputFile=.local/test-reports/unit.json
+      - if: needs.changes.outputs.application == 'true'
+        run: pnpm test:infra:up
+      - if: needs.changes.outputs.application == 'true'
+        run: pnpm test:db:prepare
+      - if: needs.changes.outputs.application == 'true'
+        run: pnpm --filter @tixflow/api test:integration --reporter=default --reporter=json --outputFile=${{ github.workspace }}/.local/test-reports/integration.json
+      - if: needs.changes.outputs.application == 'true'
+        run: pnpm audit --audit-level=high
+      - name: Package the exact build for browser jobs
+        if: needs.changes.outputs.application == 'true'
+        run: |
+          mkdir -p .local
+          tar --exclude='apps/web/.next/cache' --exclude='apps/web/.next/standalone' \
+            -czf .local/ci-build.tar.gz apps/api/dist apps/api/src/generated apps/web/.next packages/shared/dist
+      - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.application == 'true'
+        with:
+          name: ci-build
+          path: .local/ci-build.tar.gz
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - if: always() && needs.changes.outputs.application == 'true'
+        run: pnpm test:infra:down
+      - name: Package observed test reports
+        if: always() && needs.changes.outputs.application == 'true'
+        run: |
+          mkdir -p .local/test-reports
+          tar -czf .local/checks-evidence.tar.gz .local/test-reports
+      - uses: actions/upload-artifact@v4
+        if: always() && needs.changes.outputs.application == 'true'
+        with:
+          name: ci-evidence-checks
+          path: .local/checks-evidence.tar.gz
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 7
+
+  browser:
+    needs: [changes, checks]
+    if: needs.changes.outputs.application == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      PLAYWRIGHT_HTML_OUTPUT_DIR: .local/browser-reports
+      PLAYWRIGHT_RESULTS_ROOT: .local/browser-results
+      PLAYWRIGHT_JSON_OUTPUT_DIR: .local/browser-json
+      CI_BROWSER_SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: pnpm
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-build
+          path: .local
+      # Restore shared/dist before install so pnpm injects the compiled workspace package.
+      - run: tar -xzf .local/ci-build.tar.gz
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm env:setup
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:infra:up
       - run: pnpm test:db:prepare
-      - run: pnpm --filter @tixflow/api test:integration --reporter=default --reporter=json --outputFile=${{ github.workspace }}/.local/test-reports/integration.json
-      - run: pnpm audit --audit-level=high
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm exec playwright test
+      - name: Foundation browser checks
+        if: matrix.shard == 3
+        run: pnpm exec playwright test --output=.local/browser-results/foundation --reporter=list,html,json
         env:
           PLAYWRIGHT_HTML_OUTPUT_DIR: .local/browser-reports/foundation
-      - run: node scripts/run-browser-regression.mjs
-      - run: python3 scripts/sprint_evidence.py
-      - run: pnpm exec playwright test --config playwright.responsive.config.ts
+          PLAYWRIGHT_JSON_OUTPUT_FILE: .local/browser-json/foundation.json
+      - name: Browser regression shard
+        run: node scripts/run-browser-regression.mjs --shard="$CI_BROWSER_SHARD/3"
+      - name: Small-screen browser checks
+        if: matrix.shard == 3
+        run: pnpm exec playwright test --config playwright.responsive.config.ts --output=.local/browser-results/responsive --reporter=list,html,json
         env:
           PLAYWRIGHT_HTML_OUTPUT_DIR: .local/browser-reports/responsive
-      - run: pnpm test:infra:down
+          PLAYWRIGHT_JSON_OUTPUT_FILE: .local/browser-json/responsive.json
+      - if: always()
+        run: pnpm test:infra:down
+      - name: Package observed browser reports
         if: always()
-      - run: python3 scripts/setup-staging.py
-      - run: python3 scripts/check-staging.py --build --down
+        run: |
+          mkdir -p .local/browser-reports .local/browser-results .local/browser-json
+          tar -czf ".local/browser-evidence-$CI_BROWSER_SHARD.tar.gz" .local/browser-reports .local/browser-results .local/browser-json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-evidence-browser-${{ matrix.shard }}
+          path: .local/browser-evidence-${{ matrix.shard }}.tar.gz
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 7
+
+  staging:
+    needs: changes
+    if: needs.changes.outputs.application == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Prepare isolated staging
+        id: staging
+        run: |
+          python3 scripts/setup-staging.py
+          sed -n -e 's/^RELEASE_TAG=/release_tag=/p' -e 's/^VCS_REF=/vcs_ref=/p' \
+            .local/staging/runtime.env >> "$GITHUB_OUTPUT"
+      - name: Build production images with persistent layer caches
+        uses: docker/bake-action@v6
+        with:
+          files: infrastructure/docker-bake.hcl
+        env:
+          RELEASE_TAG: ${{ steps.staging.outputs.release_tag }}
+          VCS_REF: ${{ steps.staging.outputs.vcs_ref }}
+      - run: python3 scripts/check-staging.py --down
+      - name: Clean up staging after failures too
+        if: always() && steps.staging.outcome == 'success'
+        run: docker compose --env-file .local/staging/runtime.env -f infrastructure/docker-compose.staging.yml down --remove-orphans
+      - name: Package sanitized staging reports only
+        if: always()
+        run: |
+          mkdir -p .local/staging
+          tar --ignore-failed-read -czf .local/staging-evidence.tar.gz \
+            .local/staging/results.json .local/staging/api.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-evidence-staging
+          path: .local/staging-evidence.tar.gz
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 7
+
+  evidence:
+    needs: [changes, checks, browser, staging]
+    if: always() && !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.application == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ci-evidence-*
+          path: .local/ci-inputs
+          merge-multiple: true
+      - name: Restore reports from this run
+        run: |
+          for archive in .local/ci-inputs/*.tar.gz; do
+            tar -xzf "$archive"
+          done
+      - run: python3 scripts/sprint_evidence.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: import-browser-evidence
           path: |
-            playwright-report/
-            test-results/
             .local/browser-reports/
             .local/browser-results/
             .local/browser-json/
@@ -71,6 +254,20 @@ jobs:
             .local/sprint-evidence/
             .local/staging/results.json
             .local/staging/api.log
-          if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 7
+          if-no-files-found: error
+
+  # Keep this exact required check name. A failed/cancelled dependency must never
+  # turn into a successful skipped merge gate.
+  quality:
+    needs: [changes, checks, browser, staging, evidence]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enforce all required results
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci_policy.py quality
