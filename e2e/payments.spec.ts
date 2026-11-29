@@ -49,6 +49,12 @@ async function checkout(page: Page, count = 2) {
   const orderId = page.url().split('/').pop()!;
   await page.getByRole('button', { name: 'Thanh toán mô phỏng (local)', exact: true }).click();
   await expect(page).toHaveURL(/\/dev-payments\/[a-f0-9-]+$/);
+  // The checkout redirect is a full document load whose session bootstrap rotates the
+  // refresh cookie. Leaving before it settles aborts the Set-Cookie response, so the
+  // next page replays the consumed token and the API revokes the session.
+  await expect(page.getByRole('heading', { name: 'Mô phỏng thanh toán', exact: true })).toBeVisible(
+    { timeout: 15_000 },
+  );
   return { orderId, paymentId: page.url().split('/').pop()! };
 }
 test('verified duplicate payment issues owned QR tickets; return URL alone never marks paid', async ({
