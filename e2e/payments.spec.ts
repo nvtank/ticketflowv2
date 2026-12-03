@@ -49,11 +49,12 @@ async function checkout(page: Page, count = 2) {
   const orderId = page.url().split('/').pop()!;
   await page.getByRole('button', { name: 'Thanh toán mô phỏng (local)', exact: true }).click();
   await expect(page).toHaveURL(/\/dev-payments\/[a-f0-9-]+$/);
-  // The checkout URL changes before the new document restores its session.
-  // Wait for authenticated content so the next navigation cannot abort refresh-token rotation.
-  await expect(
-    page.getByRole('heading', { name: 'Mô phỏng thanh toán', exact: true }),
-  ).toBeVisible();
+  // The checkout redirect is a full document load whose session bootstrap rotates the
+  // refresh cookie. Leaving before it settles aborts the Set-Cookie response, so the
+  // next page replays the consumed token and the API revokes the session.
+  await expect(page.getByRole('heading', { name: 'Mô phỏng thanh toán', exact: true })).toBeVisible(
+    { timeout: 15_000 },
+  );
   return { orderId, paymentId: page.url().split('/').pop()! };
 }
 test('verified duplicate payment issues owned QR tickets; return URL alone never marks paid', async ({
@@ -66,9 +67,19 @@ test('verified duplicate payment issues owned QR tickets; return URL alone never
     page.getByRole('heading', { name: 'Mô phỏng thanh toán', exact: true }),
   ).toBeVisible();
   await page.goto(`/payment/success?paymentId=${paymentId}&code=00&status=PAID`);
+  await expect(page.getByRole('status', { name: 'Đang xác minh quyền truy cập' })).toHaveCount(0, {
+    timeout: 15_000,
+  });
   await expect(
     page.getByRole('heading', { name: 'Đang chờ xác nhận thanh toán', exact: true }),
   ).toBeVisible({ timeout: 15_000 });
+  await expect(
+    page.getByText(
+      'Máy chủ chưa xác nhận thanh toán thành công. Trang sẽ tự kiểm tra lại; chỉ chuyển hướng về đây không làm đơn thành công.',
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Xem vé của tôi', exact: true })).toHaveCount(0);
   await page.goto(`/dev-payments/${paymentId}`);
   await page.getByRole('button', { name: 'Gửi callback trùng', exact: true }).click();
   await expect(
