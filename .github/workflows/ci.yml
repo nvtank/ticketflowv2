@@ -75,6 +75,8 @@ jobs:
           restore-keys: next-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
       - if: needs.changes.outputs.application == 'true'
         run: pnpm build
+        env:
+          NEXT_PUBLIC_REALTIME_URL: http://127.0.0.1:4100
       - if: needs.changes.outputs.application == 'true'
         run: pnpm exec vitest run --reporter=default --reporter=json --outputFile=.local/test-reports/unit.json
       - if: needs.changes.outputs.application == 'true'
